@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Logic Arcade – 3 mini-games, 1 progression</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root{
+    --bg:#111; --card:#1e1e1e; --text:#eee; --accent:#00c2ff; --ok:#0f0; --bad:#f44;
+  }
+  body{margin:0;font-family:system-ui,Arial;background:var(--bg);color:var(--text);display:flex;flex-direction:column;align-items:center;padding:2rem}
+  h1{margin:0 0 1rem}
+  #hub{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));width:100%;max-width:800px}
+  .game-card{background:var(--card);border-radius:8px;padding:1.2rem;display:flex;flex-direction:column;justify-content:space-between}
+  .game-card.locked{opacity:.45;pointer-events:none}
+  button{background:var(--accent);border:none;color:#000;padding:.6rem 1rem;border-radius:4px;font-weight:700;cursor:pointer}
+  button:disabled{background:#555;cursor:not-allowed}
+  .hidden{display:none}
+  #screen{width:100%;max-width:800px;margin-top:1.5rem}
+</style>
+</head>
+<body>
+
+<h1>Logic Arcade</h1>
+<div id="hub"></div>
+
+<!-- Shared HUD -->
+<div id="screen" class="hidden">
+  <div style="display:flex;justify-content:space-between;margin-bottom:.5rem">
+    <span id="title"></span>
+    <span>XP: <b id="xp">0</b></span>
+  </div>
+  <div id="gameBox"></div>
+  <button onclick="backToHub()">← Back to hub</button>
+</div>
+
+<script>
+/********************************************************************
+ *  SAVE / LOAD
+ ********************************************************************/
+const SAVE_KEY = 'logicArcade_save';
+let STATE = {xp:0, beaten:{numberGuess:false, simon:false, lights:false}};
+
+function load(){ try{ const s=localStorage.getItem(SAVE_KEY); if(s) STATE=JSON.parse(s); }catch{} }
+function save(){ localStorage.setItem(SAVE_KEY, JSON.stringify(STATE)); }
+load();
+
+/********************************************************************
+ *  HUB
+ ********************************************************************/
+const GAMES = [
+  {id:'numberGuess', title:'Number Mind', desc:'Guess the 4-digit code with perfect feedback.', unlock:0},
+  {id:'simon', title:'Simon Says Logic', desc:'Memorise & extend the sequence.', unlock:10},
+  {id:'lights', title:'Lights Out Puzzle', desc:'Turn all lights off in minimal moves.', unlock:25}
+];
+
+function renderHub(){
+  const hub = document.getElementById('hub');
+  hub.innerHTML = '';
+  GAMES.forEach(g=>{
+    const locked = STATE.xp < g.unlock;
+    const div = document.createElement('div');
+    div.className = 'game-card' + (locked?' locked':'');
+    div.innerHTML = `
+      <div>
+        <h3>${g.title}</h3>
+        <p>${g.desc}</p>
+        <p>Unlock at ${g.unlock} XP</p>
+      </div>
+      <button ${locked?'disabled':''} onclick="start('${g.id}')">Play</button>`;
+    hub.appendChild(div);
+  });
+}
+renderHub();
+
+function start(id){
+  document.getElementById('hub').classList.add('hidden');
+  document.getElementById('screen').classList.remove('hidden');
+  document.getElementById('title').textContent = GAMES.find(g=>g.id===id).title;
+  document.getElementById('gameBox').innerHTML = '';
+  if(id==='numberGuess') initNumberGuess();
+  if(id==='simon') initSimon();
+  if(id==='lights') initLights();
+}
+
+function backToHub(){
+  document.getElementById('screen').classList.add('hidden');
+  document.getElementById('hub').classList.remove('hidden');
+  renderHub();
+}
+
+function grantXP(amount){
+  STATE.xp += amount;
+  document.getElementById('xp').textContent = STATE.xp;
+  save();
+}
+
+/********************************************************************
+ *  1) NUMBER MIND – Mastermind with digits
+ ********************************************************************/
+function initNumberGuess(){
+  const box = document.getElementById('gameBox');
+  const secret = Array.from({length:4},()=>Math.floor(Math.random()*10));
+  let tries = 8;
+  box.innerHTML = `
+    <p>Guess the 4-digit code (0-9). Feedback: <b class="ok">●</b> correct digit & spot, <b style="color:orange">●</b> correct digit wrong spot.</p>
+    <input id="ngInput" maxlength="4" pattern="\\d{4}" placeholder="1234">
+    <button onclick="ngCheck()">Check</button>
+    <div id="ngLog" style="margin-top:1rem;font-family:monospace"></div>`;
+  box.querySelector('input').focus();
+
+  window.ngCheck = ()=>{
+    const val = document.getElementById('ngInput').value;
+    if(!/^\d{4}$/.test(val)) return alert('4 digits please');
+    let bulls=0, cows=0, usedSec=[], usedGuess=[];
+    const sec = secret.slice(), gue = val.split('').map(Number);
+    for(let i=0;i<4;i++) if(sec[i]===gue[i]){ bulls++; usedSec[i]=true; usedGuess[i]=true; }
+    for(let i=0;i<4;i++){
+      if(usedGuess[i]) continue;
+      const idx = sec.findIndex((v,j)=>!usedSec[j]&&v===gue[i]);
+      if(idx!==-1){ cows++; usedSec[idx]=true; }
+    }
+    tries--;
+    const log = document.getElementById('ngLog');
+    log.innerHTML += `${val} → ${'<b class="ok">●</b>'.repeat(bulls)}${'<b style="color:orange">●</b>'.repeat(cows)}<br>`;
+    if(bulls===4){
+      log.innerHTML += '<b style="color:var(--ok)">Cracked!</b>';
+      disableNG(); grantXP(10); STATE.beaten.numberGuess=true; save();
+    }else if(tries===0){
+      log.innerHTML += `<b style="color:var(--bad)">Out of tries. Code was ${secret.join('')}</b>`;
+      disableNG();
+    }
+  };
+  function disableNG(){ box.querySelector('input').disabled=true; box.querySelector('button').disabled=true; }
+}
+
+/********************************************************************
+ *  2) SIMON SAYS – memory + choice to risk continuing
+ ********************************************************************/
+function initSimon(){
+  const box = document.getElementById('gameBox');
+  let seq=[], player=[], level=1, showing=false, timer;
+  box.innerHTML = `
+    <p>Watch the sequence, then repeat. After each success you may <b>Bank</b> XP or <b>Risk</b> for double.</p>
+    <div id="simonPad" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;width:220px;height:220px;margin:auto">
+      <button style="background:#0f0" onclick="spad(0)"></button>
+      <button style="background:#f00" onclick="spad(1)"></button>
+      <button style="background:#00f" onclick="spad(2)"></button>
+      <button style="background:#ff0" onclick="spad(3)"></button>
+    </div>
+    <p id="simonMsg"></p>
+    <button id="bankBtn" class="hidden" onclick="bank()">Bank XP</button>
+    <button id="riskBtn" class="hidden" onclick="risk()">Risk for double</button>`;
+  nextSimonRound();
+
+  window.spad = idx=>{
+    if(showing) return;
+    flash(idx);
+    player.push(idx);
+    if(player[ player.length-1 ] !== seq[ player.length-1 ]){
+      endSimon(false); return;
+    }
+    if(player.length===seq.length){
+      document.getElementById('simonMsg').textContent = 'Perfect! Bank or Risk?';
+      document.getElementById('bankBtn').classList.remove('hidden');
+      document.getElementById('riskBtn').classList.remove('hidden');
+    }
+  };
+
+  function nextSimonRound(){
+    player=[]; level++;
+    seq.push(Math.floor(Math.random()*4));
+    document.getElementById('simonMsg').textContent = 'Watch…';
+    document.getElementById('bankBtn').classList.add('hidden');
+    document.getElementById('riskBtn').classList.add('hidden');
+    showing=true;
+    let i=0;
+    timer = setInterval(()=>{
+      flash(seq[i++]); if(i>=seq.length){ clearInterval(timer); showing=false; document.getElementById('simonMsg').textContent='Your turn…'; }
+    },600);
+  }
+  function flash(idx){ const btn = document.querySelectorAll('#simonPad button')[idx]; btn.style.opacity=.2; setTimeout(()=>btn.style.opacity=1,300); }
+  window.bank = ()=>{ grantXP(level); endSimon(true); };
+  window.risk = ()=>{ nextSimonRound(); };
+  function endSimon(won){
+    if(won){ STATE.beaten.simon=true; save(); }
+    else{ document.getElementById('simonMsg').textContent='Wrong! Game over.'; }
+    document.getElementById('bankBtn').classList.add('hidden'); document.getElementById('riskBtn').classList.add('hidden');
+    document.querySelectorAll('#simonPad button').forEach(b=>b.disabled=true);
+  }
+}
+
+/********************************************************************
+ *  3) LIGHTS OUT – 5×5 grid, minimal-moves puzzle
+ ********************************************************************/
+function initLights(){
+  const box = document.getElementById('gameBox');
+  const size=5;
+  let grid = Array(size*size).fill(false), moves=0, targetMoves=Infinity;
+  // ensure solvable: start from all-off and press random set
+  const presses = new Set(); while(presses.size < 7) presses.add(Math.floor(Math.random()*size*size));
+  presses.forEach(p=>toggle(p));
+  moves=0; // reset counter after setup
+
+  function toggle(i){
+    const r=Math.floor(i/size), c=i%size;
+    [[r,c],[r-1,c],[r+1,c],[r,c-1],[r,c+1]].forEach(([nr,nc])=>{
+      if(nr>=0&&nr<size&&nc>=0&&nc<size) grid[nr*size+nc]=!grid[nr*size+nc];
+    });
+  }
+  function draw(){
+    box.innerHTML = `<p>Clicks: <b id="mc">${moves}</b> – turn all lights OFF.</p><div id="lgrid"></div>`;
+    const g = document.getElementById('lgrid');
+    g.style.display='grid'; g.style.gridTemplateColumns=`repeat(${size},40px)`; g.style.gap='4px';
+    grid.forEach((v,i)=>{
+      const btn=document.createElement('button');
+      btn.style.width='40px'; btn.style.height='40px'; btn.style.background=v?'#ffeb3b':'#333';
+      btn.onclick=()=>{ toggle(i); moves++; renderLights(); };
+      g.appendChild(btn);
+    });
+  }
+  function renderLights(){
+    document.getElementById('mc').textContent=moves;
+    document.querySelectorAll('#lgrid button').forEach((b,i)=> b.style.background=grid[i]?'#ffeb3b':'#333');
+    if(grid.every(v=>!v)){
+      const bonus = Math.max(0, 15 - moves);
+      grantXP(10 + bonus);
+      STATE.beaten.lights=true; save();
+      box.innerHTML += `<p style="color:var(--ok)">Solved in ${moves} moves! +${10+bonus} XP</p>`;
+      document.querySelectorAll('#lgrid button').forEach(b=>b.disabled=true);
+    }
+  }
+  draw();
+}
+
+// initial XP render
+document.getElementById('xp').textContent = STATE.xp;
+</script>
+</body>
+</html>
